@@ -61,6 +61,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         draw_edit_dialog(f, app);
     }
 
+    
     // WiFi loading dialog
     if app.show_wifi_loading_dialog {
         draw_wifi_loading_dialog(f, app);
@@ -111,7 +112,7 @@ fn draw_interface_list(f: &mut Frame, app: &App, area: Rect) {
                 .unwrap_or_else(|| "No IP".to_string());
 
             // Build WiFi info if available
-            let mut content_spans = vec![
+            let content_spans = vec![
                 Span::styled(
                     format!("{:<12}", iface.name),
                     if i == app.selected_index {
@@ -131,49 +132,29 @@ fn draw_interface_list(f: &mut Frame, app: &App, area: Rect) {
                 Span::raw(format!("{:<15}", ip)),
             ];
 
-            // Add WiFi info if this is a wireless interface
-            if let Some(wifi_info) = &iface.wifi_info {
-                if let Some(network) = &wifi_info.current_network {
-                    content_spans.push(Span::styled(
-                        format!(" {} {}", icons::WIFI, network.ssid),
-                        Style::default().fg(Color::Cyan),
-                    ));
-
-                    // Show signal strength if available
-                    if let Some(signal) = wifi_info.signal_strength {
-                        let signal_color = match signal {
-                            s if s > -50 => Color::Green,   // Excellent
-                            s if s > -60 => Color::Yellow,  // Good
-                            s if s > -70 => Color::Magenta, // Fair
-                            _ => Color::Red,                // Poor
-                        };
-                        content_spans.push(Span::styled(
-                            format!(" ({}dBm)", signal),
-                            Style::default().fg(signal_color),
-                        ));
-                    }
-                } else if iface.state == "UP" {
-                    content_spans.push(Span::styled(
-                        format!(" {} <disconnected>", icons::WIFI),
-                        Style::default().fg(Color::Gray),
-                    ));
-                }
-            }
-
             let content = Line::from(content_spans);
 
             ListItem::new(content)
         })
         .collect();
 
-    let title = if app.show_docker_interfaces {
-        format!("{} Interfaces [↑/↓ to navigate] [d: hide Docker]", icons::ETHERNET)
-    } else {
-        let hidden_count = app.interfaces.len() - app.filtered_interfaces.len();
-        if hidden_count > 0 {
-            format!("{} Interfaces [↑/↓ to navigate] [d: show Docker ({})]", icons::ETHERNET, hidden_count)
+    let title = if app.show_virtual_interfaces {
+        let physical_count = app.interfaces.iter()
+            .filter(|iface| crate::app::App::is_physical_interface(&iface.name))
+            .count();
+        if physical_count > 0 {
+            format!("{} Virtual Interfaces [↑/↓ to navigate] ({} physical hidden)", icons::VIRTUAL, physical_count)
         } else {
-            format!("{} Interfaces [↑/↓ to navigate]", icons::ETHERNET)
+            format!("{} Virtual Interfaces [↑/↓ to navigate]", icons::VIRTUAL)
+        }
+    } else {
+        let virtual_count = app.interfaces.iter()
+            .filter(|iface| !crate::app::App::is_physical_interface(&iface.name))
+            .count();
+        if virtual_count > 0 {
+            format!("{} Physical Interfaces [↑/↓ to navigate] ({} virtual hidden)", icons::ETHERNET, virtual_count)
+        } else {
+            format!("{} Physical Interfaces [↑/↓ to navigate]", icons::ETHERNET)
         }
     };
     
@@ -229,10 +210,13 @@ fn draw_interface_details(f: &mut Frame, app: &App, area: Rect) {
         }
 
         lines.push(Line::from(""));
-        lines.push(Line::from(vec![
-            Span::styled("Gateway: ", Style::default().add_modifier(Modifier::BOLD)),
-            Span::raw(interface.gateway.as_deref().unwrap_or("None")),
-        ]));
+        lines.push(Line::from(Span::styled(
+            "Gateway:",
+            Style::default().add_modifier(Modifier::BOLD),
+        )));
+        
+        let gateway_value = interface.gateway.as_deref().unwrap_or("None");
+        lines.push(Line::from(format!("  • {}", gateway_value)));
 
         lines.push(Line::from(""));
         lines.push(Line::from(Span::styled(
@@ -245,6 +229,77 @@ fn draw_interface_details(f: &mut Frame, app: &App, area: Rect) {
         } else {
             for dns in &interface.dns_servers {
                 lines.push(Line::from(format!("  • {}", dns)));
+            }
+        }
+
+        // Add WiFi information if this is a wireless interface
+        if let Some(wifi_info) = &interface.wifi_info {
+            lines.push(Line::from(""));
+            lines.push(Line::from(Span::styled(
+                format!("{} WiFi Information:", icons::WIFI),
+                Style::default().add_modifier(Modifier::BOLD),
+            )));
+            
+            // Show loading if we're loading details for this interface
+            if app.show_details_loading {
+                lines.push(Line::from(vec![
+                    Span::styled(
+                        format!("  {} ", icons::SCANNING),
+                        Style::default().fg(Color::Yellow),
+                    ),
+                    Span::styled("Loading...", Style::default().fg(Color::Gray)),
+                ]));
+            } else if let Some(network) = &wifi_info.current_network {
+                lines.push(Line::from(vec![
+                    Span::raw("  SSID: "),
+                    Span::styled(&network.ssid, Style::default().fg(Color::Cyan)),
+                ]));
+                
+                if !network.bssid.is_empty() && network.bssid != "00:00:00:00:00:00" {
+                    lines.push(Line::from(format!("  BSSID: {}", network.bssid)));
+                }
+                
+                if let Some(signal) = wifi_info.signal_strength {
+                    let signal_color = match signal {
+                        s if s > -50 => Color::Green,   // Excellent
+                        s if s > -60 => Color::Yellow,  // Good
+                        s if s > -70 => Color::Magenta, // Fair
+                        _ => Color::Red,                // Poor
+                    };
+                    let quality = if signal > -50 { "Excellent" }
+                        else if signal > -60 { "Good" }
+                        else if signal > -70 { "Fair" }
+                        else { "Poor" };
+                    
+                    lines.push(Line::from(vec![
+                        Span::raw("  Signal: "),
+                        Span::styled(
+                            format!("{} dBm ({})", signal, quality),
+                            Style::default().fg(signal_color),
+                        ),
+                    ]));
+                }
+                
+                if let Some(freq) = wifi_info.frequency {
+                    let band = if freq > 5000 { "5 GHz" } else { "2.4 GHz" };
+                    lines.push(Line::from(format!("  Frequency: {} MHz ({})", freq, band)));
+                }
+                
+                if let Some(channel) = wifi_info.channel {
+                    lines.push(Line::from(format!("  Channel: {}", channel)));
+                }
+                
+                lines.push(Line::from(format!("  Security: {:?}", network.security)));
+            } else if interface.state == "UP" {
+                lines.push(Line::from(Span::styled(
+                    "  Not connected",
+                    Style::default().fg(Color::Gray),
+                )));
+            } else {
+                lines.push(Line::from(Span::styled(
+                    "  Interface down",
+                    Style::default().fg(Color::DarkGray),
+                )));
             }
         }
 
@@ -324,7 +379,7 @@ fn draw_interface_stats(f: &mut Frame, app: &App, area: Rect) {
 
 fn draw_footer(f: &mut Frame, app: &App, area: Rect) {
     let mut footer_text = vec![Span::raw(
-        "q: Quit | r: Refresh | e: Edit | u: Up/Down | w: WiFi | h: Hotspot | d: Docker | Enter: Details",
+        "q: Quit | r: Refresh | e: Edit | u: Up/Down | w: WiFi | h: Hotspot | x: Toggle Virtual | Enter: Details",
     )];
 
     if let Some((msg, time)) = &app.status_message {
@@ -678,6 +733,7 @@ fn draw_wifi_connect_dialog(f: &mut Frame, app: &App) {
         f.render_widget(instructions, chunks[5]);
     }
 }
+
 
 fn draw_wifi_loading_dialog(f: &mut Frame, _app: &App) {
     let area = centered_rect(40, 20, f.area());
