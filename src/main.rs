@@ -33,6 +33,7 @@ enum UpdateMessage {
     StatsUpdate(Vec<network::Interface>),
     InterfacesUpdate(Vec<network::Interface>),
     WiFiInfoUpdate(Vec<network::Interface>),
+    WiFiDetailsLoaded(network::Interface),
 }
 
 #[tokio::main]
@@ -272,7 +273,7 @@ async fn run_app<B: Backend>(terminal: &mut Terminal<B>, mut app: app::App) -> R
                             && !app.show_wifi_enterprise_dialog
                             && !app.show_hotspot_dialog =>
                     {
-                        app.toggle_details()
+                        app.toggle_details();
                     }
                     KeyCode::Char('e')
                         if !app.show_edit_dialog
@@ -294,16 +295,6 @@ async fn run_app<B: Backend>(terminal: &mut Terminal<B>, mut app: app::App) -> R
                         app.toggle_interface_state().await?;
                         app.needs_redraw = true;
                     }
-                    KeyCode::Char('d')
-                        if !app.show_edit_dialog
-                            && !app.show_wifi_dialog
-                            && !app.show_wifi_connect_dialog
-                            && !app.show_wifi_enterprise_dialog
-                            && !app.show_hotspot_dialog =>
-                    {
-                        app.toggle_docker_interfaces();
-                        app.needs_redraw = true;
-                    }
                     KeyCode::Char('h')
                         if !app.show_edit_dialog
                             && !app.show_wifi_dialog
@@ -313,6 +304,15 @@ async fn run_app<B: Backend>(terminal: &mut Terminal<B>, mut app: app::App) -> R
                     {
                         app.open_hotspot_dialog();
                         app.needs_redraw = true;
+                    }
+                    KeyCode::Char('x')
+                        if !app.show_edit_dialog
+                            && !app.show_wifi_dialog
+                            && !app.show_wifi_connect_dialog
+                            && !app.show_wifi_enterprise_dialog
+                            && !app.show_hotspot_dialog =>
+                    {
+                        app.toggle_virtual_interfaces();
                     }
                     KeyCode::Char('w')
                         if !app.show_edit_dialog
@@ -530,6 +530,17 @@ async fn run_app<B: Backend>(terminal: &mut Terminal<B>, mut app: app::App) -> R
                             interface.wifi_info = updated.wifi_info;
                         }
                     }
+                    // Update filtered interfaces with new WiFi info
+                    app.filtered_interfaces = app::App::filter_interfaces(&app.interfaces, app.show_virtual_interfaces);
+                    app.needs_redraw = true;
+                }
+                UpdateMessage::WiFiDetailsLoaded(updated_interface) => {
+                    // Update WiFi info for specific interface and hide loading
+                    if let Some(interface) = app.interfaces.iter_mut().find(|i| i.name == updated_interface.name) {
+                        interface.wifi_info = updated_interface.wifi_info;
+                    }
+                    app.filtered_interfaces = app::App::filter_interfaces(&app.interfaces, app.show_virtual_interfaces);
+                    app.show_details_loading = false;
                     app.needs_redraw = true;
                 }
             }
@@ -593,6 +604,32 @@ async fn run_app<B: Backend>(terminal: &mut Terminal<B>, mut app: app::App) -> R
                 let _ = app_clone.check_auto_connect().await;
             });
             app.mark_auto_connect_check_started();
+        }
+
+        // Load WiFi details if showing details and WiFi info is empty
+        if let Some(interface_name) = app.should_load_wifi_details() {
+            app.show_details_loading = true;
+            let tx = update_tx.clone();
+            let network_manager = app.network_manager.clone();
+            tokio::spawn(async move {
+                if let Ok(wifi_info) = network_manager.get_wifi_info(&interface_name).await {
+                    let updated_interface = crate::network::Interface {
+                        name: interface_name.clone(),
+                        mac_address: String::new(),
+                        state: String::new(),
+                        mtu: 0,
+                        ipv4_addresses: Vec::new(),
+                        ipv6_addresses: Vec::new(),
+                        ipv6_info: None,
+                        gateway: None,
+                        ipv6_gateway: None,
+                        dns_servers: Vec::new(),
+                        stats: Default::default(),
+                        wifi_info: wifi_info,
+                    };
+                    let _ = tx.send(UpdateMessage::WiFiDetailsLoaded(updated_interface));
+                }
+            });
         }
     }
 }
