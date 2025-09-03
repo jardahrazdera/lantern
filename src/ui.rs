@@ -94,7 +94,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
 
 fn draw_interface_list(f: &mut Frame, app: &App, area: Rect) {
     let interfaces: Vec<ListItem> = app
-        .interfaces
+        .filtered_interfaces
         .iter()
         .enumerate()
         .map(|(i, iface)| {
@@ -166,11 +166,22 @@ fn draw_interface_list(f: &mut Frame, app: &App, area: Rect) {
         })
         .collect();
 
+    let title = if app.show_docker_interfaces {
+        format!("{} Interfaces [↑/↓ to navigate] [d: hide Docker]", icons::ETHERNET)
+    } else {
+        let hidden_count = app.interfaces.len() - app.filtered_interfaces.len();
+        if hidden_count > 0 {
+            format!("{} Interfaces [↑/↓ to navigate] [d: show Docker ({})]", icons::ETHERNET, hidden_count)
+        } else {
+            format!("{} Interfaces [↑/↓ to navigate]", icons::ETHERNET)
+        }
+    };
+    
     let interfaces_list = List::new(interfaces)
         .block(
             Block::default()
                 .borders(Borders::ALL)
-                .title(format!("{} Interfaces [↑/↓ to navigate]", icons::ETHERNET)),
+                .title(title),
         )
         .highlight_style(Style::default().bg(Color::DarkGray));
 
@@ -313,7 +324,7 @@ fn draw_interface_stats(f: &mut Frame, app: &App, area: Rect) {
 
 fn draw_footer(f: &mut Frame, app: &App, area: Rect) {
     let mut footer_text = vec![Span::raw(
-        "q: Quit | r: Refresh | e: Edit | u: Up/Down iface | w: WiFi | h: Hotspot | Enter: Details",
+        "q: Quit | r: Refresh | e: Edit | u: Up/Down | w: WiFi | h: Hotspot | d: Docker | Enter: Details",
     )];
 
     if let Some((msg, time)) = &app.status_message {

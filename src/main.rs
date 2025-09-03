@@ -294,6 +294,16 @@ async fn run_app<B: Backend>(terminal: &mut Terminal<B>, mut app: app::App) -> R
                         app.toggle_interface_state().await?;
                         app.needs_redraw = true;
                     }
+                    KeyCode::Char('d')
+                        if !app.show_edit_dialog
+                            && !app.show_wifi_dialog
+                            && !app.show_wifi_connect_dialog
+                            && !app.show_wifi_enterprise_dialog
+                            && !app.show_hotspot_dialog =>
+                    {
+                        app.toggle_docker_interfaces();
+                        app.needs_redraw = true;
+                    }
                     KeyCode::Char('h')
                         if !app.show_edit_dialog
                             && !app.show_wifi_dialog

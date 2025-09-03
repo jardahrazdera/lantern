@@ -37,6 +37,10 @@ pub struct App {
     pub dns_input: Input,
     pub active_input: usize,
 
+    // Interface filtering
+    pub show_docker_interfaces: bool,
+    pub filtered_interfaces: Vec<Interface>,
+    
     // WiFi state
     pub show_wifi_dialog: bool,
     pub show_wifi_loading_dialog: bool,
@@ -91,8 +95,11 @@ impl App {
             wifi_profiles: Vec::new(),
         });
 
+        let filtered_interfaces = Self::filter_interfaces(&interfaces, false);
+
         Ok(Self {
             interfaces,
+            filtered_interfaces,
             selected_index: 0,
             show_details: false,
             show_edit_dialog: false,
@@ -111,6 +118,9 @@ impl App {
             gateway_input: Input::default(),
             dns_input: Input::default(),
             active_input: 0,
+
+            // Interface filtering
+            show_docker_interfaces: false,
 
             // WiFi initialization
             show_wifi_dialog: false,
@@ -158,8 +168,42 @@ impl App {
         })
     }
 
+    fn is_docker_interface(name: &str) -> bool {
+        name == "docker0"
+            || name.starts_with("br-")
+            || name.starts_with("veth")
+            || name.starts_with("vxlan")
+    }
+
+    fn filter_interfaces(interfaces: &[Interface], show_docker: bool) -> Vec<Interface> {
+        interfaces
+            .iter()
+            .filter(|iface| show_docker || !Self::is_docker_interface(&iface.name))
+            .cloned()
+            .collect()
+    }
+
+    pub fn toggle_docker_interfaces(&mut self) {
+        self.show_docker_interfaces = !self.show_docker_interfaces;
+        self.filtered_interfaces = Self::filter_interfaces(&self.interfaces, self.show_docker_interfaces);
+        
+        // Adjust selected index if necessary
+        if self.selected_index >= self.filtered_interfaces.len() && !self.filtered_interfaces.is_empty() {
+            self.selected_index = self.filtered_interfaces.len() - 1;
+        }
+        
+        let status = if self.show_docker_interfaces {
+            "Showing Docker interfaces"
+        } else {
+            "Hiding Docker interfaces"
+        };
+        self.status_message = Some((status.to_string(), Instant::now()));
+        self.needs_redraw = true;
+    }
+
     pub async fn refresh_interfaces(&mut self) -> Result<()> {
         self.interfaces = self.network_manager.get_interfaces().await?;
+        self.filtered_interfaces = Self::filter_interfaces(&self.interfaces, self.show_docker_interfaces);
         self.last_interface_refresh = Instant::now();
         // Silent refresh for automatic updates
         Ok(())
@@ -167,13 +211,14 @@ impl App {
 
     pub async fn manual_refresh_interfaces(&mut self) -> Result<()> {
         self.interfaces = self.network_manager.get_interfaces().await?;
+        self.filtered_interfaces = Self::filter_interfaces(&self.interfaces, self.show_docker_interfaces);
         self.last_interface_refresh = Instant::now();
         self.status_message = Some(("Interfaces refreshed".to_string(), Instant::now()));
         Ok(())
     }
 
     pub fn next(&mut self) {
-        if !self.show_edit_dialog && self.selected_index < self.interfaces.len() - 1 {
+        if !self.show_edit_dialog && self.selected_index < self.filtered_interfaces.len() - 1 {
             self.selected_index += 1;
             self.needs_redraw = true;
         }
@@ -544,7 +589,7 @@ impl App {
     }
 
     pub fn get_selected_interface(&self) -> Option<&Interface> {
-        self.interfaces.get(self.selected_index)
+        self.filtered_interfaces.get(self.selected_index)
     }
 
     pub fn needs_redraw(&self) -> bool {
