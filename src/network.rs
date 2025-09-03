@@ -396,25 +396,35 @@ impl NetworkManager {
 
         let output_str = String::from_utf8_lossy(&output.stdout);
         let mut dns_servers = Vec::new();
-        let mut in_global = false;
+        let mut in_dns_section = false;
 
         for line in output_str.lines() {
-            if line.contains("Global") {
-                in_global = true;
-            } else if line.contains("Link") && line.contains("(") {
-                in_global = false;
-            } else if in_global && line.contains("DNS Servers:") {
-                if let Some(server) = line.split(':').nth(1) {
-                    dns_servers.push(server.trim().to_string());
+            // Look for DNS Servers line anywhere in output
+            if line.trim().starts_with("DNS Servers:") || line.trim().starts_with("Current DNS Server:") {
+                in_dns_section = true;
+                // Extract DNS from the same line if present
+                if let Some(servers) = line.split(':').nth(1) {
+                    for server in servers.split_whitespace() {
+                        if server.parse::<std::net::IpAddr>().is_ok() {
+                            dns_servers.push(server.to_string());
+                        }
+                    }
                 }
-            } else if in_global && !line.contains(':') && !line.trim().is_empty() {
+            } else if in_dns_section {
                 let trimmed = line.trim();
-                if trimmed.parse::<std::net::IpAddr>().is_ok() {
+                // Stop if we hit another section
+                if trimmed.contains(':') || trimmed.is_empty() {
+                    in_dns_section = false;
+                } else if trimmed.parse::<std::net::IpAddr>().is_ok() {
                     dns_servers.push(trimmed.to_string());
                 }
             }
         }
 
+        // Remove duplicates
+        dns_servers.sort();
+        dns_servers.dedup();
+        
         Ok(dns_servers)
     }
 
