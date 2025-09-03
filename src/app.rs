@@ -18,6 +18,7 @@ pub struct App {
     pub interfaces: Vec<Interface>,
     pub selected_index: usize,
     pub show_details: bool,
+    pub show_details_loading: bool,
     pub show_edit_dialog: bool,
     pub network_manager: NetworkManager,
     pub systemd_config: SystemdNetworkConfig,
@@ -38,7 +39,7 @@ pub struct App {
     pub active_input: usize,
 
     // Interface filtering
-    pub show_docker_interfaces: bool,
+    pub show_virtual_interfaces: bool,
     pub filtered_interfaces: Vec<Interface>,
     
     // WiFi state
@@ -102,6 +103,7 @@ impl App {
             filtered_interfaces,
             selected_index: 0,
             show_details: false,
+            show_details_loading: false,
             show_edit_dialog: false,
             network_manager,
             systemd_config: SystemdNetworkConfig::new(),
@@ -120,7 +122,7 @@ impl App {
             active_input: 0,
 
             // Interface filtering
-            show_docker_interfaces: false,
+            show_virtual_interfaces: false,
 
             // WiFi initialization
             show_wifi_dialog: false,
@@ -168,34 +170,55 @@ impl App {
         })
     }
 
-    fn is_docker_interface(name: &str) -> bool {
-        name == "docker0"
-            || name.starts_with("br-")
-            || name.starts_with("veth")
-            || name.starts_with("vxlan")
+    pub fn is_physical_interface(name: &str) -> bool {
+        // Physical ethernet interfaces
+        if name.starts_with("eth") || name.starts_with("enp") || name.starts_with("eno") || name.starts_with("ens") {
+            return true;
+        }
+        // Wireless interfaces  
+        if name.starts_with("wlan") || name.starts_with("wlp") {
+            return true;
+        }
+        // Some other common physical interfaces
+        if name.starts_with("em") || name == "lo" {
+            return true;
+        }
+        false
     }
 
-    fn filter_interfaces(interfaces: &[Interface], show_docker: bool) -> Vec<Interface> {
+    pub fn filter_interfaces(interfaces: &[Interface], show_virtual: bool) -> Vec<Interface> {
         interfaces
             .iter()
-            .filter(|iface| show_docker || !Self::is_docker_interface(&iface.name))
+            .filter(|iface| {
+                if show_virtual {
+                    !Self::is_physical_interface(&iface.name)
+                } else {
+                    Self::is_physical_interface(&iface.name)
+                }
+            })
             .cloned()
             .collect()
     }
 
-    pub fn toggle_docker_interfaces(&mut self) {
-        self.show_docker_interfaces = !self.show_docker_interfaces;
-        self.filtered_interfaces = Self::filter_interfaces(&self.interfaces, self.show_docker_interfaces);
+    pub fn toggle_virtual_interfaces(&mut self) {
+        self.show_virtual_interfaces = !self.show_virtual_interfaces;
+        self.filtered_interfaces = Self::filter_interfaces(&self.interfaces, self.show_virtual_interfaces);
         
         // Adjust selected index if necessary
         if self.selected_index >= self.filtered_interfaces.len() && !self.filtered_interfaces.is_empty() {
             self.selected_index = self.filtered_interfaces.len() - 1;
+        } else if self.filtered_interfaces.is_empty() {
+            self.selected_index = 0;
         }
         
-        let status = if self.show_docker_interfaces {
-            "Showing Docker interfaces"
+        let status = if self.show_virtual_interfaces {
+            if self.filtered_interfaces.is_empty() {
+                "No active virtual interfaces"
+            } else {
+                "Showing virtual interfaces"
+            }
         } else {
-            "Hiding Docker interfaces"
+            "Showing physical interfaces"
         };
         self.status_message = Some((status.to_string(), Instant::now()));
         self.needs_redraw = true;
@@ -203,7 +226,7 @@ impl App {
 
     pub async fn refresh_interfaces(&mut self) -> Result<()> {
         self.interfaces = self.network_manager.get_interfaces().await?;
-        self.filtered_interfaces = Self::filter_interfaces(&self.interfaces, self.show_docker_interfaces);
+        self.filtered_interfaces = Self::filter_interfaces(&self.interfaces, self.show_virtual_interfaces);
         self.last_interface_refresh = Instant::now();
         // Silent refresh for automatic updates
         Ok(())
@@ -211,7 +234,7 @@ impl App {
 
     pub async fn manual_refresh_interfaces(&mut self) -> Result<()> {
         self.interfaces = self.network_manager.get_interfaces().await?;
-        self.filtered_interfaces = Self::filter_interfaces(&self.interfaces, self.show_docker_interfaces);
+        self.filtered_interfaces = Self::filter_interfaces(&self.interfaces, self.show_virtual_interfaces);
         self.last_interface_refresh = Instant::now();
         self.status_message = Some(("Interfaces refreshed".to_string(), Instant::now()));
         Ok(())
@@ -236,6 +259,36 @@ impl App {
             self.show_details = !self.show_details;
             self.needs_redraw = true;
         }
+    }
+    
+    pub fn should_load_wifi_details(&self) -> Option<String> {
+        if self.show_details {
+            self.get_selected_interface()
+                .filter(|iface| iface.wifi_info.is_some())
+                .filter(|iface| iface.wifi_info.as_ref().unwrap().current_network.is_none())
+                .map(|iface| iface.name.clone())
+        } else {
+            None
+        }
+    }
+    
+    pub async fn load_wifi_details(&mut self, interface_name: String) {
+        // Get fresh WiFi info
+        if let Ok(wifi_info) = self.network_manager.get_wifi_info(&interface_name).await {
+            // Update in both lists
+            for iface in &mut self.interfaces {
+                if iface.name == interface_name {
+                    iface.wifi_info = wifi_info.clone();
+                    break;
+                }
+            }
+            // Refresh filtered list
+            self.filtered_interfaces = Self::filter_interfaces(&self.interfaces, self.show_virtual_interfaces);
+        }
+        
+        // Hide loading dialog
+        self.show_details_loading = false;
+        self.needs_redraw = true;
     }
 
     pub fn edit_interface(&mut self) {
@@ -394,7 +447,9 @@ impl App {
     }
 
     pub fn should_update_wifi_info(&self) -> bool {
-        self.last_wifi_update.elapsed() > Duration::from_secs(10)
+        // Update more frequently when showing details (every 5 seconds)
+        let interval = if self.show_details { 5 } else { 15 };
+        self.last_wifi_update.elapsed() > Duration::from_secs(interval)
     }
 
     pub fn should_check_auto_connect(&self) -> bool {
@@ -420,6 +475,8 @@ impl App {
                 }
             }
         }
+        // Update filtered interfaces with new WiFi info
+        self.filtered_interfaces = Self::filter_interfaces(&self.interfaces, self.show_virtual_interfaces);
         self.last_wifi_update = Instant::now();
         Ok(())
     }
